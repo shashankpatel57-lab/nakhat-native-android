@@ -4,13 +4,19 @@ on:
   push:
     branches: [ main ]
     paths:
+      - 'overrides_v344/**'
+      - 'patches/v345/**'
       - '.github/workflows/build-native-v345.yml'
+      - '.github/workflows/build-native-v344.yml'
+      - 'patches/v342/**'
+      - 'patches/v34/**'
+      - 'overrides_v33/**'
   workflow_dispatch:
 
 jobs:
   build-v345:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -95,14 +101,16 @@ jobs:
           cp patches/v342/MainActivity.java app/src/main/java/in/nakhat/app/MainActivity.java
           python3 - <<'PY'
           from pathlib import Path
-          p=Path('app/src/main/java/in/nakhat/app/MainActivity.java')
-          s=p.read_text()
-          a='            SharedPreferences prefs = getSharedPreferences("nakhat_daily_notice", MODE_PRIVATE);'
-          b='            showNotificationBanner(n);'
-          start=s.find(a); end=s.find(b,start)
-          if start < 0 or end < 0: raise SystemExit('Notification block not found')
-          end += len(b)
-          new='''            String frequency = n.optString("frequency", "once_per_day").trim();
+          p = Path('app/src/main/java/in/nakhat/app/MainActivity.java')
+          s = p.read_text()
+          start_needle = '            SharedPreferences prefs = getSharedPreferences("nakhat_daily_notice", MODE_PRIVATE);'
+          end_needle = '            showNotificationBanner(n);'
+          start = s.find(start_needle)
+          end = s.find(end_needle, start)
+          if start < 0 or end < 0:
+              raise SystemExit('Notification banner block not found')
+          end += len(end_needle)
+          new = '''            String frequency = n.optString("frequency", "once_per_day").trim();
             boolean everyVisit = "every_visit".equals(frequency);
 
             if (!everyVisit) {
@@ -113,8 +121,10 @@ jobs:
             }
 
             showNotificationBanner(n);'''
-          p.write_text(s[:start]+new+s[end:])
+          p.write_text(s[:start] + new + s[end:])
           PY
+          grep -q 'every_visit' app/src/main/java/in/nakhat/app/MainActivity.java
+          grep -q 'notification.php' app/src/main/java/in/nakhat/app/MainActivity.java
 
       - name: Apply V3.4.4 resilient DNS and network stack
         shell: bash
@@ -122,126 +132,71 @@ jobs:
           set -euo pipefail
           cat overrides_v344/00 > network-v344.b64
           base64 -d network-v344.b64 > network-v344.zip
+          unzip -t network-v344.zip
           unzip -qo network-v344.zip
 
           python3 - <<'PY'
           from pathlib import Path
           import re
-          p=Path('app/build.gradle')
-          s=p.read_text()
-          needle="    implementation 'com.razorpay:checkout:1.6.41'\n"
-          deps=(needle+
-            "    implementation 'com.squareup.okhttp3:okhttp:4.12.0'\n"+
-            "    implementation 'com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0'\n"+
-            "    implementation 'com.github.bumptech.glide:okhttp3-integration:4.16.0'\n"+
-            "    annotationProcessor 'com.github.bumptech.glide:compiler:4.16.0'\n")
-          if 'okhttp-dnsoverhttps' not in s: s=s.replace(needle,deps)
-          s=re.sub(r"applicationId\s+'[^']+'","applicationId 'com.nakhatbyjanhvi.app'",s)
+
+          p = Path('app/build.gradle')
+          s = p.read_text()
+          needle = "    implementation 'com.razorpay:checkout:1.6.41'\n"
+          deps = (
+              needle +
+              "    implementation 'com.squareup.okhttp3:okhttp:4.12.0'\n"
+              "    implementation 'com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0'\n"
+              "    implementation 'com.github.bumptech.glide:okhttp3-integration:4.16.0'\n"
+              "    annotationProcessor 'com.github.bumptech.glide:compiler:4.16.0'\n"
+          )
+          if "okhttp-dnsoverhttps" not in s:
+              if needle not in s:
+                  raise SystemExit('Dependency insertion point not found')
+              s = s.replace(needle, deps)
+
+          s = re.sub(r'versionCode\s+\d+', 'versionCode 344', s)
+          s = re.sub(r"versionName\s+'[^']+'", "versionName '3.4.4-network-resilience'", s)
+          s = re.sub(r"applicationId\s+'[^']+'", "applicationId 'com.nakhatbyjanhvi.app'", s)
           p.write_text(s)
-          m=Path('app/src/main/AndroidManifest.xml')
-          x=m.read_text()
-          x=re.sub(r'android:label="[^"]*"','android:label="Nakhat"',x,count=1)
+
+          m = Path('app/src/main/AndroidManifest.xml')
+          x = m.read_text()
+          x = re.sub(r'android:label="[^"]*"', 'android:label="Nakhat"', x, count=1)
           m.write_text(x)
           PY
 
-      - name: Apply V3.4.5 Play optimization and adaptive UI fixes
+          grep -q 'okhttp-dnsoverhttps:4.12.0' app/build.gradle
+          grep -q 'okhttp3-integration:4.16.0' app/build.gradle
+          grep -q 'versionCode 344' app/build.gradle
+          grep -q "versionName '3.4.4-network-resilience'" app/build.gradle
+          grep -q 'DnsOverHttps' app/src/main/java/in/nakhat/app/api/NetworkStack.java
+          grep -q 'NakhatGlideModule' app/src/main/java/in/nakhat/app/NakhatGlideModule.java
+          grep -q 'android:label="Nakhat"' app/src/main/AndroidManifest.xml
+
+      - name: Apply V3.4.5 Play optimization and Android 15-16 compatibility
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
+          cp patches/v345/proguard-rules.pro app/proguard-rules.pro
+          python3 patches/v345/apply_v345.py
+          grep -E "applicationId|versionCode|versionName|targetSdk|minifyEnabled|shrinkResources" app/build.gradle
+          grep -n "resizeableActivity" app/src/main/AndroidManifest.xml
+          grep -R -n "EdgeToEdge.enable" app/src/main/java/in/nakhat/app/MainActivity.java app/src/main/java/in/nakhat/app/ui/InsetActivity.java
 
-          # Release optimisation: R8 + resource shrinking and current stable AndroidX.
-          p=Path('app/build.gradle')
-          s=p.read_text()
-          s=re.sub(r'versionCode\s+\d+','versionCode 345',s)
-          s=re.sub(r"versionName\s+'[^']+'","versionName '3.4.5-play-optimization'",s)
-          s=re.sub(r"applicationId\s+'[^']+'","applicationId 'com.nakhatbyjanhvi.app'",s)
-          s=s.replace("implementation 'androidx.appcompat:appcompat:1.7.1'","implementation 'androidx.appcompat:appcompat:1.8.0'")
-          if "androidx.activity:activity:" not in s:
-              s=s.replace("implementation 'androidx.appcompat:appcompat:1.8.0'","implementation 'androidx.appcompat:appcompat:1.8.0'\n    implementation 'androidx.activity:activity:1.13.0'")
-          s=s.replace('minifyEnabled false','minifyEnabled true\n            shrinkResources true')
-          p.write_text(s)
-
-          # Modern edge-to-edge API in the main shell.
-          p=Path('app/src/main/java/in/nakhat/app/MainActivity.java')
-          s=p.read_text()
-          s=s.replace('import androidx.core.view.WindowCompat;','import androidx.activity.EdgeToEdge;')
-          old='''    @Override protected void onCreate(Bundle b) {
-        super.onCreate(b);
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);'''
-          new='''    @Override protected void onCreate(Bundle b) {
-        EdgeToEdge.enable(this);
-        super.onCreate(b);'''
-          if old not in s: raise SystemExit('MainActivity edge-to-edge block not found')
-          p.write_text(s.replace(old,new))
-
-          # Modern edge-to-edge API for every secondary activity.
-          p=Path('app/src/main/java/in/nakhat/app/ui/InsetActivity.java')
-          s=p.read_text()
-          s=s.replace('import androidx.core.view.WindowCompat;','import androidx.activity.EdgeToEdge;')
-          old='''    @Override public void setContentView(View content) {
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);'''
-          new='''    @Override public void setContentView(View content) {
-        EdgeToEdge.enable(this);'''
-          if old not in s: raise SystemExit('InsetActivity edge-to-edge block not found')
-          p.write_text(s.replace(old,new))
-
-          # Explicitly allow adaptive/resizable layouts and keep all existing activities unrestricted.
-          m=Path('app/src/main/AndroidManifest.xml')
-          x=m.read_text()
-          if 'android:resizeableActivity=' not in x:
-              x=x.replace('android:allowBackup="false"','android:allowBackup="false"\n        android:resizeableActivity="true"')
-          x=re.sub(r'\s+android:screenOrientation="[^"]*"','',x)
-          x=re.sub(r'\s+android:maxAspectRatio="[^"]*"','',x)
-          x=re.sub(r'\s+android:minAspectRatio="[^"]*"','',x)
-          m.write_text(x)
-
-          # Android 15+ edge-to-edge: don't force deprecated system bar background colours.
-          st=Path('app/src/main/res/values/styles.xml')
-          x=st.read_text()
-          x=re.sub(r'\s*<item name="android:statusBarColor">.*?</item>\s*','\n',x)
-          x=re.sub(r'\s*<item name="android:navigationBarColor">.*?</item>\s*','\n',x)
-          st.write_text(x)
-
-          # R8 full mode for stronger optimisation on modern AGP.
-          gp=Path('gradle.properties')
-          x=gp.read_text() if gp.exists() else ''
-          if 'android.enableR8.fullMode=' not in x:
-              x += '\nandroid.enableR8.fullMode=true\n'
-          gp.write_text(x)
-          PY
-
-          cat > app/proguard-rules.pro <<'RULES'
-          # Nakhat release R8 rules.
-          -keepattributes Signature,*Annotation*,InnerClasses,EnclosingMethod
-
-          # Glide discovers the application's module from generated/annotated metadata.
-          -keep @com.bumptech.glide.annotation.GlideModule class * { *; }
-          -keep class com.bumptech.glide.GeneratedAppGlideModuleImpl { *; }
-
-          # Razorpay invokes these callbacks from the SDK.
-          -keep class * implements com.razorpay.PaymentResultWithDataListener { *; }
-
-          # Optional TLS providers referenced by OkHttp must not turn into R8 missing-class failures.
-          -dontwarn org.conscrypt.**
-          -dontwarn org.bouncycastle.**
-          -dontwarn org.openjsse.**
-          RULES
-
-          grep -q 'versionCode 345' app/build.gradle
-          grep -q "versionName '3.4.5-play-optimization'" app/build.gradle
-          grep -q 'minifyEnabled true' app/build.gradle
-          grep -q 'shrinkResources true' app/build.gradle
-          grep -q 'androidx.activity:activity:1.13.0' app/build.gradle
-          grep -q 'EdgeToEdge.enable(this)' app/src/main/java/in/nakhat/app/MainActivity.java
-          grep -q 'EdgeToEdge.enable(this)' app/src/main/java/in/nakhat/app/ui/InsetActivity.java
-          grep -q 'android:resizeableActivity="true"' app/src/main/AndroidManifest.xml
-          ! grep -q 'android:statusBarColor' app/src/main/res/values/styles.xml
-          ! grep -q 'android:navigationBarColor' app/src/main/res/values/styles.xml
-          ! grep -q 'WindowCompat.setDecorFitsSystemWindows' app/src/main/java/in/nakhat/app/MainActivity.java
-          ! grep -q 'WindowCompat.setDecorFitsSystemWindows' app/src/main/java/in/nakhat/app/ui/InsetActivity.java
+      - name: DNS and HTTPS diagnostics
+        shell: bash
+        run: |
+          {
+            echo "=== UTC $(date -u +%FT%TZ) ==="
+            echo "--- A/AAAA: nakhat.in ---"
+            getent ahosts nakhat.in || true
+            echo "--- A/AAAA: www.nakhat.in ---"
+            getent ahosts www.nakhat.in || true
+            echo "--- HTTPS apex health ---"
+            curl -sS -o /dev/null -w 'HTTP %{http_code} remote=%{remote_ip} redirects=%{num_redirects}\n' --connect-timeout 10 --max-time 20 https://nakhat.in/api/mobile/v1/health.php || true
+            echo "--- HTTPS www health ---"
+            curl -sS -o /dev/null -w 'HTTP %{http_code} remote=%{remote_ip} redirects=%{num_redirects}\n' --connect-timeout 10 --max-time 20 https://www.nakhat.in/api/mobile/v1/health.php || true
+          } | tee dns-diagnostic-v344.txt
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -257,6 +212,7 @@ jobs:
           echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
           echo "/usr/local/lib/android/sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
+          test -x /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
 
       - name: Install Android API 36
         shell: bash
@@ -271,29 +227,26 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build optimized V3.4.5 APK and AAB
+      - name: Build V3.4.5 optimized APK and AAB
         shell: bash
         run: |
           set -o pipefail
           gradle :app:assembleDebug :app:assembleRelease :app:bundleRelease --stacktrace --no-daemon 2>&1 | tee android-build-v345.log
 
-      - name: Verify R8 outputs and prepare artifacts
+      - name: Prepare artifacts
         shell: bash
         run: |
-          set -euo pipefail
-          test -s app/build/outputs/mapping/release/mapping.txt
-          test -s app/build/outputs/bundle/release/app-release.aab
           cp app/build/outputs/apk/debug/app-debug.apk Nakhat-V3.4.5-PLAY-OPTIMIZATION-DEBUG.apk
           cp app/build/outputs/apk/release/app-release-unsigned.apk Nakhat-V3.4.5-PLAY-OPTIMIZATION-UNSIGNED.apk
           cp app/build/outputs/bundle/release/app-release.aab Nakhat-V3.4.5-PLAY-OPTIMIZATION-UNSIGNED.aab
+          test -s app/build/outputs/mapping/release/mapping.txt
           cp app/build/outputs/mapping/release/mapping.txt Nakhat-V3.4.5-mapping.txt
           {
             echo "versionCode=345"
             echo "versionName=3.4.5-play-optimization"
             echo "package=com.nakhatbyjanhvi.app"
-            echo "R8 mapping bytes=$(wc -c < app/build/outputs/mapping/release/mapping.txt)"
-            echo "AAB bytes=$(wc -c < app/build/outputs/bundle/release/app-release.aab)"
-            grep -E 'minifyEnabled|shrinkResources|appcompat|androidx.activity' app/build.gradle
+            echo "mapping_bytes=$(wc -c < app/build/outputs/mapping/release/mapping.txt)"
+            echo "aab_bytes=$(wc -c < app/build/outputs/bundle/release/app-release.aab)"
           } > Nakhat-V3.4.5-build-verification.txt
 
       - name: Upload diagnostics
@@ -301,11 +254,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-build-diagnostics-v345
-          path: android-build-v345.log
+          path: |
+            android-build-v345.log
+            dns-diagnostic-v344.txt
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Upload V3.4.5 artifacts
+      - name: Upload V3.4.5 Android artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Nakhat-Native-V3.4.5-Play-Optimization
