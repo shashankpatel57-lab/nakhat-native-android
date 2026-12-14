@@ -1,0 +1,142 @@
+name: Inspect Nakhat V3.4.4 reconstructed source
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/inspect-nakhat-v344-source.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore V3.4.4 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat chunks/00 chunks/01 chunks/02 chunks/03 chunks/04 chunks/05a chunks/05b chunks/05c chunks/06a chunks/06b chunks/06c chunks/07 > native-source.b64
+          base64 -d native-source.b64 > native-source.zip
+          unzip -qo native-source.zip
+
+          cat overrides_v3/00 overrides_v3/01 overrides_v3/02 overrides_v3/03 overrides_v3/04 overrides_v3/05 overrides_v3/06 overrides_v3/07 > ui-v3.b64
+          base64 -d ui-v3.b64 > ui-v3.zip
+          unzip -qo ui-v3.zip
+
+          cat overrides_v31/00 overrides_v31/01 > ui-v31.b64
+          base64 -d ui-v31.b64 > ui-v31.zip
+          unzip -qo ui-v31.zip
+
+          cat overrides_play_v32/00 overrides_play_v32/01 > play-v32.b64
+          base64 -d play-v32.b64 > play-v32.zip
+          unzip -qo play-v32.zip
+
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/build.gradle')
+          s=p.read_text().replace("applicationId 'in.nakhat.app'", "applicationId 'com.nakhatbyjanhvi.app'")
+          p.write_text(s)
+          m=Path('app/src/main/AndroidManifest.xml')
+          x=m.read_text()
+          repl={
+            'android:name=".NakhatApp"':'android:name="in.nakhat.app.NakhatApp"',
+            'android:name=".ui.OrderDetailActivity"':'android:name="in.nakhat.app.ui.OrderDetailActivity"',
+            'android:name=".ui.OrdersActivity"':'android:name="in.nakhat.app.ui.OrdersActivity"',
+            'android:name=".ui.CheckoutActivity"':'android:name="in.nakhat.app.ui.CheckoutActivity"',
+            'android:name=".ui.AuthActivity"':'android:name="in.nakhat.app.ui.AuthActivity"',
+            'android:name=".ui.ProductDetailActivity"':'android:name="in.nakhat.app.ui.ProductDetailActivity"',
+            'android:name=".MainActivity"':'android:name="in.nakhat.app.MainActivity"',
+          }
+          for a,b in repl.items(): x=x.replace(a,b)
+          m.write_text(x)
+          PY
+
+          cat overrides_v33/00 overrides_v33/01 overrides_v33/02 overrides_v33/03 overrides_v33/04 overrides_v33/05 overrides_v33/06 overrides_v33/07 > commerce-v33.b64
+          base64 -d commerce-v33.b64 > commerce-v33.zip
+          unzip -qo commerce-v33.zip
+
+          cp patches/v34/AccountFragment.java app/src/main/java/in/nakhat/app/ui/AccountFragment.java
+          cp patches/v342/MainActivity.java app/src/main/java/in/nakhat/app/MainActivity.java
+
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/in/nakhat/app/MainActivity.java')
+          s=p.read_text()
+          a='            SharedPreferences prefs = getSharedPreferences("nakhat_daily_notice", MODE_PRIVATE);'
+          b='            showNotificationBanner(n);'
+          start=s.find(a); end=s.find(b,start)
+          if start>=0 and end>=0:
+              end += len(b)
+              new='''            String frequency = n.optString("frequency", "once_per_day").trim();
+            boolean everyVisit = "every_visit".equals(frequency);
+
+            if (!everyVisit) {
+                SharedPreferences prefs = getSharedPreferences("nakhat_daily_notice", MODE_PRIVATE);
+                String marker = key + "|" + indiaDay();
+                if (marker.equals(prefs.getString("last_seen_marker", ""))) return;
+                prefs.edit().putString("last_seen_marker", marker).apply();
+            }
+
+            showNotificationBanner(n);'''
+              p.write_text(s[:start]+new+s[end:])
+          PY
+
+          cat overrides_v344/00 > network-v344.b64
+          base64 -d network-v344.b64 > network-v344.zip
+          unzip -qo network-v344.zip
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('app/build.gradle')
+          s=p.read_text()
+          needle="    implementation 'com.razorpay:checkout:1.6.41'\n"
+          deps=needle+"    implementation 'com.squareup.okhttp3:okhttp:4.12.0'\n"+"    implementation 'com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0'\n"+"    implementation 'com.github.bumptech.glide:okhttp3-integration:4.16.0'\n"+"    annotationProcessor 'com.github.bumptech.glide:compiler:4.16.0'\n"
+          if "okhttp-dnsoverhttps" not in s: s=s.replace(needle,deps)
+          s=re.sub(r'versionCode\s+\d+','versionCode 344',s)
+          s=re.sub(r"versionName\s+'[^']+'","versionName '3.4.4-network-resilience'",s)
+          s=re.sub(r"applicationId\s+'[^']+'","applicationId 'com.nakhatbyjanhvi.app'",s)
+          p.write_text(s)
+          m=Path('app/src/main/AndroidManifest.xml')
+          x=m.read_text()
+          x=re.sub(r'android:label="[^"]*"','android:label="Nakhat"',x,count=1)
+          m.write_text(x)
+          PY
+
+      - name: Collect relevant source
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo '===== app/build.gradle ====='
+            cat app/build.gradle
+            echo
+            echo '===== gradle.properties ====='
+            cat gradle.properties 2>/dev/null || true
+            echo
+            echo '===== AndroidManifest.xml ====='
+            cat app/src/main/AndroidManifest.xml
+            echo
+            echo '===== Java files mentioning edge/insets/orientation/system bars ====='
+            grep -R -n -E 'Inset|WindowInsets|statusBar|navigationBar|setStatusBarColor|setNavigationBarColor|SYSTEM_UI|decorFits|screenOrientation|setRequestedOrientation|resizeableActivity|EdgeToEdge' app/src/main/java app/src/main/res 2>/dev/null || true
+            echo
+            echo '===== InsetActivity.java ====='
+            find app/src/main/java -name 'InsetActivity.java' -print -exec cat {} \;
+            echo
+            echo '===== themes/styles ====='
+            find app/src/main/res -type f \( -name 'styles.xml' -o -name 'themes.xml' -o -name 'themes.xml' \) -print -exec cat {} \;
+            echo
+            echo '===== MainActivity.java head ====='
+            sed -n '1,220p' app/src/main/java/in/nakhat/app/MainActivity.java
+          } > nakhat-v344-source-inspection.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nakhat-v344-source-inspection
+          path: nakhat-v344-source-inspection.txt
+          retention-days: 7
